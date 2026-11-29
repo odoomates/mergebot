@@ -5,8 +5,8 @@
 #                               the author unchanged) once CI is green, then bump the patch version of the modules
 #                               changed (mergebot_bump.sh), thank the author and delete its branch, if of this
 #                               repository;
-#                               a branch behind its target branch is rebased first, and CI runs again on the rebased
-#                               commits before the merge
+#                               a branch behind its target branch is rebased first (its commits then get the date of
+#                               the rebase), and CI runs again on the rebased commits before the merge
 #   /mergebot r+ minor|major|patch
 #                               the same, with this level of version bump
 #   /mergebot r+ nobump          the same, without a version bump (the label nobump: also for a merge by hand)
@@ -161,9 +161,49 @@ wait_for_linked() {
     fi
 }
 
+# rebase the commits of the pull request (head $1) on its target branch in a clone, each commit dated now and
+# committed by its author, and push them to the branch of the pull request with the token of a maintainer, which
+# starts CI again on them. 0: pushed; 2: conflicts; 3: not rebased here (e.g. a branch that moved, a fork closed to
+# the maintainers)
+rebase_with_fresh_dates() {
+    local dir auth
+    dir=$(mktemp -d)
+    auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$MERGEBOT_TOKEN" | base64 -w0)"
+    (
+        set -e
+        cd "$dir"
+        git init -q
+        git config user.name mergebot
+        git config user.email mergebot@users.noreply.github.com
+        # whole objects: the lazy fetch of a partial clone is refused
+        git -c http.extraHeader="$auth" fetch -q "https://github.com/$REPO.git" "refs/heads/$base:refs/remotes/base"
+        git -c http.extraHeader="$auth" fetch -q "https://github.com/$head_repo.git" \
+            "refs/heads/$head_branch:refs/remotes/head"
+        [ "$(git rev-parse refs/remotes/head)" = "$1" ] || exit 3
+        git checkout -q -b work refs/remotes/head
+        # each commit committed again by its author, dated now (an exec command is one line)
+        local redate='GIT_COMMITTER_NAME="$(git log -1 --format=%an)" GIT_COMMITTER_EMAIL="$(git log -1 --format=%ae)"'
+        redate="$redate git commit -q --amend --no-edit --no-verify --allow-empty --date=now"
+        if ! git rebase -q refs/remotes/base --exec "$redate" > /dev/null 2>&1; then
+            git rebase --abort > /dev/null 2>&1 || true
+            exit 2
+        fi
+        git -c http.extraHeader="$auth" push -q --force-with-lease="refs/heads/$head_branch:$1" \
+            "https://github.com/$head_repo.git" "HEAD:refs/heads/$head_branch" > /dev/null 2>&1 || exit 3
+    )
+    local rc=$?
+    rm -rf "$dir"
+    return "$rc"
+}
+
 # rebase the branch of the pull request (head $1) on its target branch, with the token of a maintainer: it also
-# starts CI again on the new commits
+# starts CI again on the new commits. The commits get the date of the rebase; when the branch cannot be pushed from
+# here, GitHub rebases it, keeping their dates.
 rebase_branch() {
+    local rc=0
+    rebase_with_fresh_dates "$1" || rc=$?
+    [ "$rc" = 0 ] && return 0
+    [ "$rc" = 2 ] && return 1
     # shellcheck disable=SC2016
     GH_TOKEN=$MERGEBOT_TOKEN gh api graphql -f id="$node_id" -f oid="$1" -f query='
         mutation($id: ID!, $oid: GitObjectID!) {
