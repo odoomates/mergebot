@@ -11,7 +11,8 @@
 #                               the same, with this level of version bump
 #   /mergebot r+ nobump          the same, without a version bump (the label nobump: also for a merge by hand)
 #   /mergebot r+ skipci          merge now, without waiting for CI nor rebasing: for the admins of the repository
-#                               (also while an earlier r+ waits for CI: a newer r+ or r- stops that wait and runs)
+#                               (also while an earlier r+ waits for CI, by itself or with auto-merge: a newer r+ or r-
+#                               stops that wait and runs)
 #   /mergebot r+ fw+             merge, then forward-port: one pull request of its commits to every higher version
 #                               branch (fw+ goes with r+, in any order, also with a bump level)
 #   /mergebot r+ fw+ 19.0        the same, up to this branch included (also: fw+ upto 19.0); on a pull request
@@ -569,6 +570,15 @@ for _ in $(seq 1 140); do
     [ "$state" = CLOSED ] && exit 0
     # the merge was cancelled, or CI failed
     [ "$waiting" = false ] && exit 0
+    # a newer r- or r+ (e.g. r+ skipci) waits for this run to end (one run per pull request): stop for it to start
+    case "$(newer_command)" in
+        r-)
+            gh pr merge "$PR" --repo "$REPO" --disable-auto > /dev/null 2>&1 || true
+            exit 0 ;;
+        r+)
+            say "A newer \`/mergebot r+\` takes over from this one."
+            exit 0 ;;
+    esac
     # another pull request was merged meanwhile: rebase again, so that CI runs on the commits that are merged (a
     # push of a maintainer keeps the merge waiting)
     behind=$(commits_behind)
