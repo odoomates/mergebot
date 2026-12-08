@@ -84,6 +84,22 @@ nobump_label=nobump
 linked_label=mergebot-r+
 
 say() { gh pr comment "$PR" --repo "$REPO" --body "$1" > /dev/null; }
+# merge the pull request (the options of gh pr merge): a failure is said on the pull request instead of ending the
+# run in silence; a target branch moved meanwhile (another pull request merged at the same time) is tried again
+merge_pr() {
+    local out=""
+    for _ in 1 2 3; do
+        if out=$(gh pr merge "$PR" --repo "$REPO" "$@" 2>&1 > /dev/null); then
+            return 0
+        fi
+        case "$out" in
+            *"Base branch was modified"*) sleep 10 ;;
+            *) break ;;
+        esac
+    done
+    say "The merge failed, nothing merged: ${out:-unknown error}. \`/mergebot r+\` again."
+    exit 0
+}
 # the labels fw-upto-<branch>: the last branch to forward-port to
 remove_upto() {
     local label
@@ -507,6 +523,11 @@ fi
 behind=$(commits_behind)
 rebase_note=""
 auto_merge=$(gh api "repos/$REPO" --jq .allow_auto_merge 2>/dev/null || echo true)
+# auto-merge waits only for the required checks of the target branch: with none, it merges at once, before CI.
+# Reading them needs the rights of the mergebot token; unread, the mergebot waits for CI itself (safe, slower)
+required=$(GH_TOKEN=${MERGEBOT_TOKEN:-$GH_TOKEN} gh api "repos/$REPO/branches/$base/protection/required_status_checks" --jq '.contexts | length' \
+    2>/dev/null) || required=0
+[[ $required =~ ^[0-9]+$ ]] && [ "$required" -gt 0 ] || auto_merge=false
 if [ "$behind" != 0 ] && [ "$skip_ci" != true ] && [ "$auto_merge" = true ]; then
     author=$(gh pr view "$PR" --repo "$REPO" --json author --jq .author.login)
     if [ -z "${MERGEBOT_TOKEN:-}" ]; then
@@ -555,10 +576,10 @@ fi
 case "$merge_state" in
     SKIPPED) ;;
     CLEAN|HAS_HOOKS)
-        gh pr merge "$PR" --repo "$REPO" --merge --subject "$merge_subject" --body "$merge_body" > /dev/null
+        merge_pr --merge --subject "$merge_subject" --body "$merge_body"
         say "Merging now.$bump_note$fw_note" ;;
     *)
-        gh pr merge "$PR" --repo "$REPO" --merge --subject "$merge_subject" --body "$merge_body" --auto > /dev/null
+        merge_pr --merge --subject "$merge_subject" --body "$merge_body" --auto
         say "Will merge as soon as CI is green.$bump_note$rebase_note$fw_note" ;;
 esac
 
