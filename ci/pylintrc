@@ -1,0 +1,14 @@
+# The pylint-odoo rules of the Odoo Mates repositories, used when a repository has no .pylintrc of its own.
+# The Odoo version comes from the command line: --valid-odoo-versions.
+[MASTER]
+load-plugins=pylint_odoo
+score=n
+
+[ODOOLINT]
+manifest-required-authors=Odoo Mates
+manifest-required-keys=license
+manifest-deprecated-keys=description,active
+
+[MESSAGES CONTROL]
+disable=all
+enable=odoolint

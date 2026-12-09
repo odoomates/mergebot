@@ -18,10 +18,10 @@ jobs:
           persist-credentials: false
       - name: Shell scripts
         run: |
-          for script in scripts/*.sh; do bash -n "$script"; done
-          shellcheck --severity=error scripts/*.sh
+          for script in scripts/*.sh ci/scripts/*.sh; do bash -n "$script"; done
+          shellcheck --severity=error scripts/*.sh ci/scripts/*.sh
       - name: Python scripts
-        run: python3 -m py_compile scripts/*.py
+        run: python3 -m py_compile scripts/*.py ci/scripts/*.py
       - name: Workflows
         run: |
           bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)

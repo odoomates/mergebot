@@ -1,0 +1,441 @@
+name: CI
+
+# The checks of the Odoo Mates repositories of Odoo modules, the same everywhere. A repository calls it from its
+# .github/workflows/ci.yml (see the README) and says only what is its own: the modules it needs from another
+# repository, the modules it tests, and the upgrade it checks. The scripts are in ci/scripts.
+
+on:
+  workflow_call:
+    inputs:
+      odoo-version:
+        description: The branch of Odoo, e.g. 20.0
+        type: string
+        default: '20.0'
+      python-version:
+        description: The Python of that version of Odoo
+        type: string
+        default: '3.13'
+      extra-addons-repo:
+        description: Another repository of modules the modules depend on, e.g. odoomates/odooapps; empty for none
+        type: string
+        default: ''
+      extra-addons-ref:
+        description: Its branch; the Odoo version by default
+        type: string
+        default: ''
+      extra-addons:
+        description: Its modules to get, one per line; empty for all of them
+        type: string
+        default: ''
+      tests:
+        description: >-
+          The test jobs, as JSON: a list of {"name": ..., "modules": ...}, the modules separated by commas, * for every
+          module of the repository
+        type: string
+        default: '[{"name": "tests", "modules": "*"}]'
+      upgrade-modules:
+        description: >-
+          The modules installed with the version before the change and upgraded to it, separated by commas; empty for
+          no upgrade job
+        type: string
+        default: ''
+      lint-scope:
+        description: 'What ruff and pylint-odoo check: all (every module) or added (the lines a pull request adds)'
+        type: string
+        default: added
+      ci-ref:
+        description: The branch of odoomates/mergebot of the scripts; set it with uses to try another branch
+        type: string
+        default: main
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  PGHOST: localhost
+  PGUSER: odoo
+  PGPASSWORD: odoo
+  REPO_DIR: ${{ github.workspace }}/repo
+  ODOO_PATH: ${{ github.workspace }}/odoo
+  ODOO_VERSION: ${{ inputs.odoo-version }}
+  LOG_DIR: ${{ github.workspace }}/logs
+  EXTRA_ADDONS: ${{ inputs.extra-addons-repo && format('{0}/extra', github.workspace) || '' }}
+
+jobs:
+  lint:
+    # ruff and pylint-odoo, with the .ruff.toml and .pylintrc of the repository, or ci/ruff.toml and ci/pylintrc
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          # the merge commit of a pull request and its first parent, the target branch
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: pip install ruff pylint-odoo
+      - name: ruff and pylint-odoo
+        working-directory: repo
+        env:
+          SCOPE: ${{ github.event_name == 'pull_request' && inputs.lint-scope || 'all' }}
+        run: |
+          if [ "$SCOPE" = all ]; then
+            python3 ../ci/ci/scripts/lint_python.py all
+          else
+            python3 ../ci/ci/scripts/lint_python.py added HEAD^1
+          fi
+
+  tests:
+    name: ${{ matrix.name }}
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.tests) }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Changed files
+        # only store page files, images or text documents: nothing to test, the job ends green at once
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+        run: ci/ci/scripts/static_only.sh
+      - name: The modules of the other repository
+        if: steps.changes.outputs.skip != 'true' && inputs.extra-addons-repo != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.extra-addons-repo }}
+          ref: ${{ inputs.extra-addons-ref || inputs.odoo-version }}
+          path: extra
+          sparse-checkout: ${{ inputs.extra-addons }}
+          persist-credentials: false
+      - uses: ./ci/ci/setup-odoo
+        if: steps.changes.outputs.skip != 'true'
+        with:
+          odoo-version: ${{ inputs.odoo-version }}
+          python-version: ${{ inputs.python-version }}
+      - name: Install and test
+        if: steps.changes.outputs.skip != 'true'
+        env:
+          MODULES: ${{ matrix.modules }}
+        run: |
+          all=$(cd repo && for manifest in ./*/__manifest__.py; do basename "$(dirname "$manifest")"; done | paste -sd, -)
+          ci/ci/scripts/run_odoo_tests.sh test_suite "${MODULES//\*/$all}"
+      - name: Log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-${{ strategy.job-index }}
+          path: logs/
+
+  upgrade:
+    # the users of the version before the change upgrade to it without an error or a warning
+    name: upgrade
+    if: inputs.upgrade-modules != ''
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Changed files
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+        run: ci/ci/scripts/static_only.sh
+      - name: Version before the change
+        if: steps.changes.outputs.skip != 'true'
+        id: base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base=$BASE
+          if [ -z "$base" ] || ! git -C repo cat-file -e "$base^{commit}" 2>/dev/null; then
+            base=$(git -C repo rev-parse HEAD~1)
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          git -C repo worktree add --detach ../before "$base"
+      - name: The modules of the other repository
+        if: steps.changes.outputs.skip != 'true' && inputs.extra-addons-repo != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.extra-addons-repo }}
+          ref: ${{ inputs.extra-addons-ref || inputs.odoo-version }}
+          path: extra
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The modules of the other repository, as they were before the change
+        if: steps.changes.outputs.skip != 'true' && inputs.extra-addons-repo != ''
+        # as they were when the version before was committed, so that it installs as it did then
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          date=$(git -C repo log -1 --format=%cI "$BASE")
+          git -C extra worktree add --detach ../extra-before "$(git -C extra rev-list -1 --before="$date" HEAD)"
+          echo "EXTRA_ADDONS_BEFORE=$GITHUB_WORKSPACE/extra-before" >> "$GITHUB_ENV"
+      - uses: ./ci/ci/setup-odoo
+        if: steps.changes.outputs.skip != 'true'
+        with:
+          odoo-version: ${{ inputs.odoo-version }}
+          python-version: ${{ inputs.python-version }}
+      - name: Install the version before, upgrade to this one
+        if: steps.changes.outputs.skip != 'true'
+        env:
+          MODULES: ${{ inputs.upgrade-modules }}
+        run: ci/ci/scripts/run_odoo_upgrade.sh test_upgrade "$GITHUB_WORKSPACE/before" "$MODULES"
+      - name: Log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-upgrade
+          path: logs/
+
+  commit-messages:
+    # "[TAG] module: summary"
+    name: commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          sparse-checkout: CONTRIBUTING.md
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Check the commit messages
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '.[]' \
+            | python3 ../ci/ci/scripts/check_commit_messages.py
+
+  security:
+    # patterns that lead to SQL injection or XSS, and files that must not be committed (.pyc...)
+    name: security
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Security check
+        working-directory: repo
+        run: python3 ../ci/ci/scripts/security_check.py --diff HEAD^1
+
+  guidelines:
+    # the lines a pull request adds, against the Odoo guidelines
+    name: odoo guidelines
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Check the added lines
+        working-directory: repo
+        run: python3 ../ci/ci/scripts/check_guidelines.py "$GITHUB_BASE_REF" HEAD^1
+
+  store:
+    # the modules a pull request touches are ready for the Odoo Apps store: license, icon, page, banner, ASCII
+    name: store check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Check the touched modules
+        working-directory: repo
+        run: python3 ../ci/ci/scripts/check_store.py HEAD^1
+
+  version-check:
+    # the lines a pull request adds, for code of another version of Odoo, with the rules of the migration helper;
+    # without access to the helper (a pull request from a fork), it is skipped and passes
+    name: version check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Get the migration helper
+        env:
+          CHECKER: ${{ secrets.MERGEBOT_MIGRATION_CHECK }}
+          TOKEN: ${{ secrets.MERGEBOT_TOKEN }}
+        run: |
+          # always its main branch; the credentials stay out of the clone
+          if [[ $CHECKER == */* && -n $TOKEN ]]; then
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+              clone -q --depth 1 --branch main "https://github.com/${CHECKER%@*}.git" "$RUNNER_TEMP/omh" > /dev/null 2>&1 \
+              || rm -rf "$RUNNER_TEMP/omh"
+          fi
+          if [ -d "$RUNNER_TEMP/omh" ] && ! python3 -c 'import yaml' 2> /dev/null; then
+            python3 -m pip install -q --break-system-packages pyyaml > /dev/null 2>&1 || rm -rf "$RUNNER_TEMP/omh"
+          fi
+      - name: Check the added lines
+        working-directory: repo
+        run: python3 ../ci/ci/scripts/version_check.py --checker "$RUNNER_TEMP/omh" "$GITHUB_BASE_REF" HEAD^1
+
+  odoo-lint:
+    # the rules of this version of Odoo, on the files a pull request edits
+    name: odoo lint
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      LINT_PRIVATE_REPO: ${{ github.event.repository.private }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Changed files
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+        run: ci/ci/scripts/static_only.sh
+      - name: The modules of the other repository
+        if: steps.changes.outputs.skip != 'true' && inputs.extra-addons-repo != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.extra-addons-repo }}
+          ref: ${{ inputs.extra-addons-ref || inputs.odoo-version }}
+          path: extra
+          sparse-checkout: ${{ inputs.extra-addons }}
+          persist-credentials: false
+      - uses: ./ci/ci/setup-odoo
+        if: steps.changes.outputs.skip != 'true'
+        with:
+          odoo-version: ${{ inputs.odoo-version }}
+          python-version: ${{ inputs.python-version }}
+      - name: Pylint
+        if: steps.changes.outputs.skip != 'true'
+        run: pip install pylint
+      - name: Lint
+        if: steps.changes.outputs.skip != 'true'
+        working-directory: repo
+        run: ../ci/ci/scripts/run_odoo_lint.sh lint_suite HEAD^1
+      - name: Log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lint-log
+          path: logs/
