@@ -1,0 +1,178 @@
+name: Weekly
+
+# What a pull request does not check, once a week: every module installs alone, with its demo data, and its tests
+# pass, so nobody needs the whole repository; and the users of the last release upgrade to the current code.
+# A repository calls it from a scheduled workflow (see the README).
+
+on:
+  workflow_call:
+    inputs:
+      odoo-version:
+        type: string
+        default: '20.0'
+      python-version:
+        type: string
+        default: '3.13'
+      extra-addons-repo:
+        description: Another repository of modules the modules depend on, e.g. odoomates/odooapps; empty for none
+        type: string
+        default: ''
+      extra-addons-ref:
+        type: string
+        default: ''
+      extra-addons:
+        description: Its modules to get, one per line; empty for all of them
+        type: string
+        default: ''
+      exclude:
+        description: The modules not installed alone, separated by spaces, e.g. a bundle of every module
+        type: string
+        default: ''
+      upgrade-modules:
+        description: The modules installed with the last release tagged and upgraded; empty for no upgrade job
+        type: string
+        default: ''
+      ci-ref:
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  PGHOST: localhost
+  PGUSER: odoo
+  PGPASSWORD: odoo
+  REPO_DIR: ${{ github.workspace }}/repo
+  ODOO_PATH: ${{ github.workspace }}/odoo
+  LOG_DIR: ${{ github.workspace }}/logs
+  EXTRA_ADDONS: ${{ inputs.extra-addons-repo && format('{0}/extra', github.workspace) || '' }}
+
+jobs:
+  modules:
+    runs-on: ubuntu-24.04
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: list
+        env:
+          EXCLUDE: ${{ inputs.exclude }}
+        run: |
+          modules=$(for manifest in ./*/__manifest__.py; do basename "$(dirname "$manifest")"; done)
+          echo "list=$(grep -vxF -f <(tr ' ' '\n' <<< "$EXCLUDE" | grep .) <<< "$modules" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
+  module:
+    needs: modules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.list) }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: The modules of the other repository
+        if: inputs.extra-addons-repo != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.extra-addons-repo }}
+          ref: ${{ inputs.extra-addons-ref || inputs.odoo-version }}
+          path: extra
+          sparse-checkout: ${{ inputs.extra-addons }}
+          persist-credentials: false
+      - uses: ./ci/ci/setup-odoo
+        with:
+          odoo-version: ${{ inputs.odoo-version }}
+          python-version: ${{ inputs.python-version }}
+      - name: Install alone and test
+        env:
+          MODULE: ${{ matrix.module }}
+        run: ci/ci/scripts/run_odoo_tests.sh "test_$MODULE" "$MODULE" "/$MODULE"
+      - name: Log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-${{ matrix.module }}
+          path: logs/
+
+  upgrade-from-release:
+    # the users of the last release tagged (e.g. 20.0.2026.10) upgrade to the current code
+    if: inputs.upgrade-modules != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.ci-ref }}
+          path: ci
+          persist-credentials: false
+      - name: Last release
+        id: release
+        run: |
+          tag=$(git -C repo describe --tags --abbrev=0 2>/dev/null || true)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -n "$tag" ]; then git -C repo worktree add --detach ../release "$tag"; else echo "No release tagged yet"; fi
+      - name: The modules of the other repository
+        if: inputs.extra-addons-repo != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.extra-addons-repo }}
+          ref: ${{ inputs.extra-addons-ref || inputs.odoo-version }}
+          path: extra
+          sparse-checkout: ${{ inputs.extra-addons }}
+          persist-credentials: false
+      - uses: ./ci/ci/setup-odoo
+        if: steps.release.outputs.tag != ''
+        with:
+          odoo-version: ${{ inputs.odoo-version }}
+          python-version: ${{ inputs.python-version }}
+      - name: Install the last release, upgrade to the current code
+        if: steps.release.outputs.tag != ''
+        env:
+          MODULES: ${{ inputs.upgrade-modules }}
+        run: ci/ci/scripts/run_odoo_upgrade.sh test_release_upgrade "$GITHUB_WORKSPACE/release" "$MODULES"
+      - name: Log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-release-upgrade
+          path: logs/

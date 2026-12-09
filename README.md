@@ -41,6 +41,67 @@ Secrets of the repository:
 Inputs: `bot-ref`, the branch of the scripts (`main` by default: set it with `uses:` to try another branch), and
 `roles`, the roles allowed to command the bot (`admin maintain write` by default).
 
+## CI: the same checks in every repository
+
+`.github/workflows/ci.yml` here holds the checks of a pull request; each repository calls it and says only what is
+its own. The checks, by the name GitHub shows (`ci / ...`):
+
+| Check | What it does |
+|---|---|
+| `lint` | ruff and pylint-odoo: every module (`lint-scope: all`), or the lines a pull request adds (`added`) |
+| `tests`, or one per entry of `tests` | installs the modules and runs their tests |
+| `upgrade` | installs the version before the change, upgrades to it: no error, no warning (with `upgrade-modules`) |
+| `commit messages` | `[TAG] module: summary`, the summary at most 50 characters |
+| `security` | SQL injection and XSS patterns, files that must not be committed, in the lines added |
+| `odoo guidelines` | the Odoo guidelines, in the lines added |
+| `store check` | the modules touched are ready for the Odoo Apps store: license, icon, page, banner, ASCII |
+| `version check` | code of another version of Odoo, in the lines added (needs `MERGEBOT_MIGRATION_CHECK`) |
+| `odoo lint` | the linter of this version of Odoo, on the files edited |
+
+`.github/workflows/ci.yml` of the repository:
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: ['20.0']
+  pull_request:
+    branches: ['20.0']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: odoomates/mergebot/.github/workflows/ci.yml@main
+    secrets: inherit
+    with:
+      # all optional
+      extra-addons-repo: odoomates/odooapps   # the modules depend on modules of another repository
+      extra-addons: |                         # only these of them (all of them when empty)
+        om_approval
+      tests: '[{"name": "tests", "modules": "*"}]'   # * is every module of the repository
+      upgrade-modules: my_bundle              # installed before the change, upgraded to it
+      lint-scope: all                         # all, or added (the default): the lines a pull request adds
+```
+
+ruff and pylint-odoo read the `.ruff.toml` and `.pylintrc` of the repository, else `ci/ruff.toml` and
+`ci/pylintrc` here. Inputs `odoo-version` and `python-version` (20.0 and 3.13 by default) serve the older branches.
+
+`.github/workflows/weekly.yml` here installs each module alone and upgrades the last release tagged; a repository
+calls it from a scheduled workflow with the same `extra-addons-*` inputs, `exclude` (the modules not installed alone,
+e.g. a bundle) and `upgrade-modules`.
+
+On a branch with required checks, the names are `ci / lint`, `ci / tests (...)` and so on. The mergebot waits for
+every check of a pull request, whatever its name.
+
 ## Commands
 
 On the first line of a comment of a pull request, by a maintainer:
