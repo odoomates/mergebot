@@ -154,7 +154,15 @@ jobs:
           MODULES: ${{ matrix.modules }}
         run: |
           all=$(cd repo && for manifest in ./*/__manifest__.py; do basename "$(dirname "$manifest")"; done | paste -sd, -)
-          ci/ci/scripts/run_odoo_tests.sh test_suite "${MODULES//\*/$all}"
+          # a module excluding another module of the list is tested on a database of its own
+          mapfile -t groups < <(python3 ci/ci/scripts/split_excludes.py repo "${MODULES//\*/$all}")
+          status=0
+          ci/ci/scripts/run_odoo_tests.sh test_suite "${groups[0]}" || status=1
+          for group in "${groups[@]:1}"; do
+            ci/ci/scripts/run_odoo_tests.sh "test_${group%%,*}" "$group" \
+              "$(echo "$group" | tr ',' '\n' | sed 's#^#/#' | paste -sd, -)" || status=1
+          done
+          exit $status
       - name: Log
         if: failure()
         uses: actions/upload-artifact@v7
