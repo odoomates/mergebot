@@ -16,10 +16,11 @@ SUBTEST = re.compile(r"^(?:FAIL|ERROR): Subtest (\w+)\.\w+ \((.*?)\)$", re.M)
 FAILURE = re.compile(r"^(?:FAIL|ERROR): (\w+)\.\w+", re.M)
 SUBTEST_ATTRIBUTE = re.compile(r"(\w+)='([^']*)'")
 REASON = re.compile(r'^(?:\w*Error|\w*Exception): (.*)$', re.M)
-# what Odoo's linter reports and we leave out: values equal to the default of a manifest, and the key of the Odoo
-# Apps store that older versions do not know
+# what Odoo's linter reports and we leave out: values equal to the default of a manifest, the key of the Odoo
+# Apps store that older versions do not know, and `excludes`, which Odoo applies at install
+# (ir.module.module._update_exclusions) without listing it among the manifest keys
 NOISE = re.compile(r'Setting manifest key \w+ to the default manifest value')
-KNOWN_MANIFEST_KEYS = {'support'}
+KNOWN_MANIFEST_KEYS = {'support', 'excludes'}
 # a private repository holds paid modules: the Odoo Proprietary License is allowed there, not the LGPL Odoo asks for
 PRIVATE_REPO = os.environ.get('LINT_PRIVATE_REPO') == 'true'
 PAID_LICENSE = re.compile(r"^'LGPL-3' != 'OPL-1'$")
