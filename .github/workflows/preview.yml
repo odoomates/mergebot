@@ -1,0 +1,59 @@
+# Previews of pull requests in GitHub Codespaces: Odoo with the modules of the pull request, at a public URL, on
+# the codespaces of the owner of a token. A repository calls it (see the README) with its devcontainer in place.
+#
+#   /preview        a maintainer starts the preview of a pull request (again: restarts it, rebuilt after new commits)
+#   /preview stop   deletes it
+#
+# A pull request opened by a member gets its preview by itself; the others get a link to open it in their own
+# codespace, and a maintainer can /preview it once the code was read: the preview runs the code of the pull request.
+# A preview stops after 30 minutes unused and is deleted when the pull request is closed, or after a week.
+name: preview
+on:
+  workflow_call:
+    inputs:
+      bot-ref:
+        description: the branch of the scripts, the same as the one in `uses:`
+        type: string
+        default: main
+      max-previews:
+        description: the previews kept at once (the oldest are deleted first): each takes storage of the token owner
+        type: number
+        default: 2
+    secrets:
+      PREVIEW_TOKEN:
+        description: a token with the codespace scope, of the account whose codespaces run the previews
+        required: false
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+jobs:
+  preview:
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      || github.event_name == 'pull_request_target'
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request
+          && startsWith(github.event.comment.body, '/preview'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: preview-${{ github.repository }}-${{ github.event.issue.number || github.event.pull_request.number || 'cleanup' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.bot-ref }}
+          path: bot
+      - name: Preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_TOKEN: ${{ secrets.PREVIEW_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.issue.number || github.event.pull_request.number }}
+          BODY: ${{ github.event.comment.body }}
+          ACTOR: ${{ github.event.comment.user.login || github.event.pull_request.user.login }}
+          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          MAX_PREVIEWS: ${{ inputs.max-previews }}
+        run: bash bot/scripts/preview.sh
