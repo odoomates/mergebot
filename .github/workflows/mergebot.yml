@@ -7,7 +7,7 @@ name: Mergebot
 #     issue_comment:
 #       types: [created]
 #     pull_request_target:
-#       types: [closed]
+#       types: [opened, closed]
 #   permissions: {}
 #   jobs:
 #     mergebot:
@@ -37,7 +37,8 @@ name: Mergebot
 # The rebase pushes to the branch of the pull request, the bump commits on its target branch, with the
 # MERGEBOT_TOKEN secret: a token of an admin of the repository, which the required checks do not stop.
 # Only the owner and the collaborators of the repository may use them. Once merged, the bot thanks the
-# author and deletes the branch, if of this repository. It never checks out nor runs the code of the pull
+# author and deletes the branch, if of this repository. On a new pull request from a fork with "Allow edits by
+# maintainers" off, it asks once to tick it (the rebases need it). It never checks out nor runs the code of the pull
 # request: its scripts come from this repository, from its main branch (`bot-ref`).
 
 on:
@@ -146,3 +147,28 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: bash .mergebot/scripts/mergebot_forward_port.sh
+
+  edits:
+    # a new pull request from a fork that maintainers cannot push to: ask once for "Allow edits by maintainers"
+    if: github.event_name == 'pull_request_target' && github.event.action == 'opened'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Check out the scripts of the bot
+        uses: actions/checkout@v4
+        with:
+          repository: odoomates/mergebot
+          ref: ${{ inputs.bot-ref }}
+          sparse-checkout: scripts
+          persist-credentials: false
+          path: .mergebot
+      - name: Ask for edits by maintainers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash .mergebot/scripts/mergebot_edits.sh

@@ -15,7 +15,7 @@ on:
   issue_comment:
     types: [created]
   pull_request_target:
-    types: [closed]
+    types: [opened, closed]
 
 permissions: {}
 
@@ -37,6 +37,10 @@ Secrets of the repository:
 - `MERGEBOT_LINKED_REPOS` (optional): the other repositories whose pull requests may be linked to this one,
   `owner/repo` separated by spaces.
 - `MERGEBOT_MIGRATION_CHECK` (optional): `owner/repo@ref` of a migration checker run on the forward-ports.
+
+With `opened` in `pull_request_target`, a new pull request from a fork with *Allow edits by maintainers* off gets
+one comment asking to tick it: the rebases before a merge push to the branch of the pull request, which needs it.
+When a rebase fails for that reason, the bot says so instead of guessing a conflict.
 
 Inputs: `bot-ref`, the branch of the scripts (`main` by default: set it with `uses:` to try another branch), and
 `roles`, the roles allowed to command the bot (`admin maintain write` by default).

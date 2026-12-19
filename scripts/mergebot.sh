@@ -84,6 +84,17 @@ nobump_label=nobump
 linked_label=mergebot-r+
 
 say() { gh pr comment "$PR" --repo "$REPO" --body "$1" > /dev/null; }
+# why a rebase failed: a branch of a fork with "Allow edits by maintainers" off cannot take the push of any
+# maintainer, so of the mergebot either; otherwise most likely a conflict
+rebase_reason() {
+    local can_modify
+    can_modify=$(gh api "repos/$REPO/pulls/$PR" --jq '.maintainer_can_modify' 2>/dev/null || echo unknown)
+    if [ "$head_repo" != "$REPO" ] && [ "$can_modify" = false ]; then
+        echo "(*Allow edits by maintainers* is off on this pull request, so the mergebot cannot push to its branch: tick it in the right column of the pull request, or rebase and force-push yourself)"
+    else
+        echo "(conflicts?)"
+    fi
+}
 # merge the pull request (the options of gh pr merge): a failure is said on the pull request instead of ending the
 # run in silence; a target branch moved meanwhile (another pull request merged at the same time) is tried again
 merge_pr() {
@@ -294,7 +305,7 @@ wait_and_merge() {
                 say "\`$base\` moved ($behind new commit(s)): rebased again, CI runs again on the rebased commits."
                 continue
             fi
-            say "\`$base\` moved and the branch cannot be rebased automatically (conflicts?): nothing merged."
+            say "\`$base\` moved and the branch cannot be rebased automatically $(rebase_reason): nothing merged."
             exit 0
         fi
         state=$(ci_state "$head_sha")
@@ -504,7 +515,7 @@ if [ "$action" = rebase ]; then
     if rebase_branch "$head_sha"; then
         say "Rebased on \`$base\`: CI runs again on the rebased commits."
     else
-        say "The branch cannot be rebased automatically on \`$base\` (conflicts?): @$(gh pr view "$PR" --repo "$REPO" --json author --jq .author.login), please rebase it and force-push."
+        say "The branch cannot be rebased automatically on \`$base\` $(rebase_reason): @$(gh pr view "$PR" --repo "$REPO" --json author --jq .author.login), please rebase it and force-push."
     fi
     exit 0
 fi
@@ -548,7 +559,7 @@ if [ "$behind" != 0 ] && [ "$skip_ci" != true ] && [ "$auto_merge" = true ]; the
         exit 0
     fi
     if ! rebase_branch "$head_sha"; then
-        say "The branch is $behind commit(s) behind \`$base\` and cannot be rebased automatically (conflicts?): @$author, please rebase it and force-push, then a maintainer merges with \`/mergebot r+\`."
+        say "The branch is $behind commit(s) behind \`$base\` and cannot be rebased automatically $(rebase_reason): @$author, please rebase it and force-push, then a maintainer merges with \`/mergebot r+\`."
         exit 0
     fi
     # wait for the rebased head, so that the merge below waits for its CI and not for the CI of the old head
@@ -621,7 +632,7 @@ for _ in $(seq 1 140); do
             say "\`$base\` moved ($behind new commit(s)): rebased again, CI runs again on the rebased commits."
         else
             gh pr merge "$PR" --repo "$REPO" --disable-auto > /dev/null 2>&1 || true
-            say "\`$base\` moved and the branch cannot be rebased automatically (conflicts?): merge cancelled. @$(gh pr view "$PR" --repo "$REPO" --json author --jq .author.login), please rebase it and force-push, then a maintainer merges with \`/mergebot r+\`."
+            say "\`$base\` moved and the branch cannot be rebased automatically $(rebase_reason): merge cancelled. @$(gh pr view "$PR" --repo "$REPO" --json author --jq .author.login), please rebase it and force-push, then a maintainer merges with \`/mergebot r+\`."
             exit 0
         fi
     fi
