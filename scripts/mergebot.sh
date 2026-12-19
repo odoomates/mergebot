@@ -207,27 +207,30 @@ rebase_with_fresh_dates() {
         fi
         git -c http.extraHeader="$auth" push -q --force-with-lease="refs/heads/$head_branch:$1" \
             "https://github.com/$head_repo.git" "HEAD:refs/heads/$head_branch" > /dev/null 2>&1 || exit 3
+        git rev-parse HEAD > "$dir/.pushed"
     )
     local rc=$?
+    rebased_head=$(cat "$dir/.pushed" 2>/dev/null || true)
     rm -rf "$dir"
     return "$rc"
 }
 
 # rebase the branch of the pull request (head $1) on its target branch, with the token of a maintainer: it also
 # starts CI again on the new commits. The commits get the date of the rebase; when the branch cannot be pushed from
-# here, GitHub rebases it, keeping their dates.
+# here, GitHub rebases it, keeping their dates. The new head is in rebased_head (empty when unknown).
 rebase_branch() {
     local rc=0
+    rebased_head=""
     rebase_with_fresh_dates "$1" || rc=$?
     [ "$rc" = 0 ] && return 0
     [ "$rc" = 2 ] && return 1
     # shellcheck disable=SC2016
-    GH_TOKEN=$MERGEBOT_TOKEN gh api graphql -f id="$node_id" -f oid="$1" -f query='
+    rebased_head=$(GH_TOKEN=$MERGEBOT_TOKEN gh api graphql -f id="$node_id" -f oid="$1" -f query='
         mutation($id: ID!, $oid: GitObjectID!) {
           updatePullRequestBranch(input: {pullRequestId: $id, expectedHeadOid: $oid, updateMethod: REBASE}) {
             pullRequest { headRefOid }
           }
-        }' > /dev/null 2>&1
+        }' --jq '.data.updatePullRequestBranch.pullRequest.headRefOid' 2>/dev/null)
 }
 
 # the state of CI on a commit: pending, failed, cancelled, none or passed. Not the jobs of the mergebot, named
@@ -259,9 +262,10 @@ newer_command() {
 
 # a repository without auto-merge: do its job here. Wait for CI on the head, rebase when the target branch moves (CI
 # then runs again), and merge only what is green. A newer r- or r+ (e.g. r+ skipci) is seen here, and this run stops
-# so that the run of that command starts at once.
+# so that the run of that command starts at once. Only the head of the r+, or its rebase by the mergebot, is merged:
+# other commits pushed meanwhile stop the merge, for a maintainer to look at them and r+ again.
 wait_and_merge() {
-    local state empty=0 cancelled=0 unknown=0 current newer
+    local state empty=0 cancelled=0 unknown=0 current newer approved=$head_sha
     say "Will merge as soon as CI is green.$bump_note$rebase_note$fw_note"
     for _ in $(seq 1 140); do
         sleep 30
@@ -274,10 +278,19 @@ wait_and_merge() {
         esac
         read -r pr_state current < <(gh pr view "$PR" --repo "$REPO" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"')
         [ "$pr_state" = OPEN ] || exit 0
+        if [ "$current" != "$approved" ]; then
+            say "New commits were pushed after the \`/mergebot r+\`: nothing merged. Look at them, then \`/mergebot r+\` again."
+            exit 0
+        fi
         head_sha=$current
         behind=$(commits_behind)
         if [ "$behind" != 0 ] && [ "$behind" != '?' ] && [ -n "${MERGEBOT_TOKEN:-}" ]; then
             if rebase_branch "$head_sha"; then
+                if [ -z "$rebased_head" ]; then
+                    say "\`$base\` moved ($behind new commit(s)): rebased, but the mergebot cannot tell its rebased commits from new ones: nothing merged. \`/mergebot r+\` again."
+                    exit 0
+                fi
+                approved=$rebased_head
                 say "\`$base\` moved ($behind new commit(s)): rebased again, CI runs again on the rebased commits."
                 continue
             fi
