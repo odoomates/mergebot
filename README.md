@@ -102,6 +102,38 @@ e.g. a bundle) and `upgrade-modules`.
 On a branch with required checks, the names are `ci / lint`, `ci / tests (...)` and so on. The mergebot waits for
 every check of a pull request, whatever its name.
 
+## Previews of pull requests
+
+`.github/workflows/preview.yml` here runs a pull request in a GitHub Codespace (the devcontainer of the repository)
+and gives its Odoo at a public URL, on the codespaces of the owner of a token: `/preview` on a pull request, by a
+maintainer (again: restarts it, rebuilt after new commits), `/preview stop` deletes it. A pull request of a member
+gets its preview by itself; the others get a link to open it in their own codespace. A preview stops after 30 minutes
+unused and is deleted when the pull request is closed, or after a week; at most `max-previews` (2) are kept.
+
+`.github/workflows/preview.yml` of the repository:
+
+```yaml
+name: preview
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, closed]
+  schedule:
+    - cron: '0 3 * * *'
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+jobs:
+  preview:
+    uses: odoomates/mergebot/.github/workflows/preview.yml@main
+    secrets: inherit
+```
+
+Secret: `PREVIEW_TOKEN`, a token with the `codespace` scope of the account whose codespaces (and free hours) run the
+previews. A preview runs the code of the pull request: a maintainer reads it before `/preview`.
+
 ## Commands
 
 On the first line of a comment of a pull request, by a maintainer:
