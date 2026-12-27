@@ -52,7 +52,7 @@ its own. The checks, by the name GitHub shows (`ci / ...`):
 
 | Check | What it does |
 |---|---|
-| `lint` | ruff and pylint-odoo: every module (`lint-scope: all`), or the lines a pull request adds (`added`) |
+| `lint` | ruff and pylint-odoo: every module (`lint-scope: all`), or the lines a pull request or a merge adds (`added`) |
 | `tests`, or one per entry of `tests` | installs the modules and runs their tests |
 | `upgrade` | installs the version before the change, upgrades to it: no error, no warning (with `upgrade-modules`) |
 | `commit messages` | `[TAG] module: summary`, the summary at most 50 characters |
@@ -93,7 +93,7 @@ jobs:
         om_approval
       tests: '[{"name": "tests", "modules": "*"}]'   # * is every module of the repository
       upgrade-modules: my_bundle              # installed before the change, upgraded to it
-      lint-scope: all                         # all, or added (the default): the lines a pull request adds
+      lint-scope: all                         # all, or added (the default): the lines a pull request or a merge adds
 ```
 
 ruff and pylint-odoo read the `.ruff.toml` and `.pylintrc` of the repository, else `ci/ruff.toml` and
