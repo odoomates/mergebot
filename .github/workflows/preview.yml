@@ -16,7 +16,7 @@ on:
         type: string
         default: main
       max-previews:
-        description: the previews kept at once (the oldest are deleted first): each takes storage of the token owner
+        description: 'the previews kept at once (the oldest are deleted first): each takes storage of the token owner'
         type: number
         default: 2
     secrets:
