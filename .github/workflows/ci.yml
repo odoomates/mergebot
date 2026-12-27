@@ -40,7 +40,7 @@ on:
         type: string
         default: ''
       lint-scope:
-        description: 'What ruff and pylint-odoo check: all (every module) or added (the lines a pull request adds)'
+        description: 'What ruff and pylint-odoo check: all (every module) or added (the lines a pull request or a merge adds)'
         type: string
         default: added
       ci-ref:
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: repo
-          # the merge commit of a pull request and its first parent, the target branch
+          # the last commit and its first parent: the target branch of a pull request, the branch before a merge
           fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v7
@@ -88,7 +88,8 @@ jobs:
       - name: ruff and pylint-odoo
         working-directory: repo
         env:
-          SCOPE: ${{ github.event_name == 'pull_request' && inputs.lint-scope || 'all' }}
+          # a push to the branch has the same scope: its tests wait for this check
+          SCOPE: ${{ inputs.lint-scope }}
         run: |
           if [ "$SCOPE" = all ]; then
             python3 ../ci/ci/scripts/lint_python.py all
